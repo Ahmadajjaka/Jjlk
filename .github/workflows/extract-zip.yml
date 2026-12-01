@@ -1,0 +1,119 @@
+
+name: Extract ZIP and Update Repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      archive_name:
+        description: "ZIP file name in repository root"
+        required: true
+        default: "mamo-islam (1).zip"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract-zip-main
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    name: Extract ZIP Files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Validate and Extract ZIP
+        env:
+          ARCHIVE_NAME: ${{ inputs.archive_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import zipfile
+          import stat
+          from pathlib import Path
+
+          root = Path.cwd().resolve()
+          archive_name = os.environ["ARCHIVE_NAME"]
+
+          archive = (root / archive_name).resolve()
+
+          if not archive.is_relative_to(root):
+              raise SystemExit("ERROR: Invalid archive path")
+
+          if not archive.is_file():
+              raise SystemExit(
+                  f"ERROR: ZIP file not found: {archive_name}"
+              )
+
+          if archive.suffix.lower() != ".zip":
+              raise SystemExit("ERROR: Only ZIP files are supported")
+
+          if not zipfile.is_zipfile(archive):
+              raise SystemExit("ERROR: Invalid or damaged ZIP file")
+
+          with zipfile.ZipFile(archive, "r") as z:
+              members = z.infolist()
+
+              if not members:
+                  raise SystemExit("ERROR: ZIP archive is empty")
+
+              for item in members:
+                  target = (root / item.filename).resolve()
+
+                  if not target.is_relative_to(root):
+                      raise SystemExit(
+                          f"ERROR: Unsafe ZIP path: {item.filename}"
+                      )
+
+                  mode = item.external_attr >> 16
+
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(
+                          f"ERROR: Symbolic links are not allowed: {item.filename}"
+                      )
+
+              print(f"Found {len(members)} ZIP entries.")
+              print("Starting extraction...")
+
+              z.extractall(root)
+
+          print("Extraction completed successfully.")
+
+          # Delete original archive only after successful extraction.
+          archive.unlink()
+
+          print(f"Deleted original archive: {archive_name}")
+          PY
+
+      - name: Commit Extracted Files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Extract ZIP archive and remove original"
+          git push origin main
+
+      - name: Extraction Summary
+        if: success()
+        run: |
+          echo "================================"
+          echo "ZIP EXTRACTION SUCCESSFUL"
+          echo "Files extracted to repository."
+          echo "Original ZIP deleted."
+          echo "Changes pushed to main."
+          echo "================================"
